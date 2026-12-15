@@ -29,7 +29,35 @@ const theme = createTheme({
   },
   typography: {
     fontFamily: '"Roboto", "Helvetica", "Arial", sans-serif'
-  }
+  },
+  components: {
+    MuiCssBaseline: {
+      styleOverrides: {
+        '*': {
+          scrollbarWidth: 'thin',
+          scrollbarColor: '#555 #1e1e1e',
+        },
+        '*::-webkit-scrollbar': {
+          width: '8px',
+          height: '8px',
+        },
+        '*::-webkit-scrollbar-track': {
+          background: '#1e1e1e',
+          borderRadius: '4px',
+        },
+        '*::-webkit-scrollbar-thumb': {
+          background: '#555',
+          borderRadius: '4px',
+          '&:hover': {
+            background: '#777',
+          },
+        },
+        '*::-webkit-scrollbar-corner': {
+          background: '#1e1e1e',
+        },
+      },
+    },
+  },
 });
 
 const root = ReactDOM.createRoot(document.getElementById('root'));

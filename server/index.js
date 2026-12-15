@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const { glob } = require('glob');
 
 const app = express();
 const server = http.createServer(app);
@@ -17,6 +18,7 @@ const TOOLS_CACHE_FILE = path.join(CACHE_DIR, 'tools.json');
 const HISTORY_FILE = path.join(CACHE_DIR, 'execution-history.json');
 const DATASETS_FILE = path.join(CACHE_DIR, 'datasets.json');
 const FAVORITES_FILE = path.join(CACHE_DIR, 'favorites.json');
+const NIWRAP_PATH = path.join(process.env.HOME, 'repos', 'niwrap');
 
 // Ensure cache directory exists
 if (!fs.existsSync(CACHE_DIR)) {
@@ -352,6 +354,296 @@ app.post('/api/bids-apps/refresh', async (req, res) => {
   }
 });
 
+// ========== NiWrap API - Local Boutiques Descriptors ==========
+
+function loadNiwrapTools() {
+  const tools = [];
+  const niwrapSrc = path.join(NIWRAP_PATH, 'src', 'niwrap');
+
+  if (!fs.existsSync(niwrapSrc)) {
+    console.log('NiWrap not found at:', niwrapSrc);
+    return tools;
+  }
+
+  // Read packages
+  const packages = fs.readdirSync(niwrapSrc)
+    .filter(name => {
+      const pkgPath = path.join(niwrapSrc, name);
+      return fs.statSync(pkgPath).isDirectory() && name !== 'project.json';
+    });
+
+  for (const pkgName of packages) {
+    const pkgPath = path.join(niwrapSrc, pkgName);
+
+    // Read package.json for metadata
+    const pkgJsonPath = path.join(pkgPath, 'package.json');
+    let pkgMeta = {};
+    if (fs.existsSync(pkgJsonPath)) {
+      pkgMeta = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    }
+
+    // Find versions (directories that aren't package.json)
+    const versions = fs.readdirSync(pkgPath)
+      .filter(name => {
+        const vPath = path.join(pkgPath, name);
+        return fs.statSync(vPath).isDirectory();
+      });
+
+    for (const version of versions) {
+      const versionPath = path.join(pkgPath, version);
+
+      // Read version.json for container info
+      const versionJsonPath = path.join(versionPath, 'version.json');
+      let versionMeta = {};
+      if (fs.existsSync(versionJsonPath)) {
+        versionMeta = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+      }
+
+      // Find all tools in this version
+      const toolDirs = fs.readdirSync(versionPath)
+        .filter(name => {
+          const toolPath = path.join(versionPath, name);
+          return fs.statSync(toolPath).isDirectory();
+        });
+
+      for (const toolName of toolDirs) {
+        const boutiquesPath = path.join(versionPath, toolName, 'boutiques.json');
+        if (!fs.existsSync(boutiquesPath)) continue;
+
+        try {
+          const descriptor = JSON.parse(fs.readFileSync(boutiquesPath, 'utf8'));
+
+          tools.push({
+            id: `niwrap:${pkgName}:${version}:${toolName}`,
+            name: descriptor.name || toolName,
+            title: descriptor.name || toolName,
+            package: pkgName,
+            version: version,
+            description: descriptor.description || '',
+            author: descriptor.author || pkgMeta.docs?.authors?.join(', ') || 'Unknown',
+            container: versionMeta.container || null,
+            url: descriptor.url || pkgMeta.docs?.urls?.[0] || null,
+            descriptorPath: boutiquesPath,
+            source: 'niwrap'
+          });
+        } catch (e) {
+          console.error(`Error loading ${boutiquesPath}:`, e.message);
+        }
+      }
+    }
+  }
+
+  return tools;
+}
+
+// Get all NiWrap packages
+app.get('/api/niwrap/packages', (req, res) => {
+  try {
+    const niwrapSrc = path.join(NIWRAP_PATH, 'src', 'niwrap');
+
+    if (!fs.existsSync(niwrapSrc)) {
+      return res.json({ available: false, packages: [] });
+    }
+
+    const packages = fs.readdirSync(niwrapSrc)
+      .filter(name => {
+        const pkgPath = path.join(niwrapSrc, name);
+        return fs.statSync(pkgPath).isDirectory() && name !== 'project.json';
+      })
+      .map(pkgName => {
+        const pkgPath = path.join(niwrapSrc, pkgName);
+        const pkgJsonPath = path.join(pkgPath, 'package.json');
+
+        let meta = { name: pkgName };
+        if (fs.existsSync(pkgJsonPath)) {
+          const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+          meta = {
+            name: pkgName,
+            title: pkgJson.docs?.title || pkgName,
+            description: pkgJson.docs?.description || '',
+            authors: pkgJson.docs?.authors || [],
+            urls: pkgJson.docs?.urls || [],
+            versions: pkgJson.versions || [],
+            defaultVersion: pkgJson.default || null
+          };
+        }
+
+        // Count tools in default version
+        const defaultVersion = meta.defaultVersion || meta.versions?.[0];
+        if (defaultVersion) {
+          const versionPath = path.join(pkgPath, defaultVersion);
+          if (fs.existsSync(versionPath)) {
+            const toolCount = fs.readdirSync(versionPath)
+              .filter(name => {
+                const toolPath = path.join(versionPath, name);
+                return fs.statSync(toolPath).isDirectory() &&
+                  fs.existsSync(path.join(toolPath, 'boutiques.json'));
+              }).length;
+            meta.toolCount = toolCount;
+          }
+        }
+
+        return meta;
+      });
+
+    res.json({ available: true, packages });
+  } catch (error) {
+    console.error('Error loading NiWrap packages:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Get all NiWrap tools
+app.get('/api/niwrap/tools', (req, res) => {
+  try {
+    const cacheFile = path.join(CACHE_DIR, 'niwrap-tools.json');
+
+    // Check if cache exists and is recent (< 1 hour)
+    if (fs.existsSync(cacheFile)) {
+      const stats = fs.statSync(cacheFile);
+      const age = Date.now() - stats.mtimeMs;
+      if (age < 3600000) { // 1 hour
+        return res.json(loadJSON(cacheFile, []));
+      }
+    }
+
+    const tools = loadNiwrapTools();
+    saveJSON(cacheFile, tools);
+    res.json(tools);
+  } catch (error) {
+    console.error('Error loading NiWrap tools:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Get tools by package
+app.get('/api/niwrap/packages/:package/tools', (req, res) => {
+  try {
+    const pkgName = req.params.package;
+    const version = req.query.version;
+
+    const niwrapSrc = path.join(NIWRAP_PATH, 'src', 'niwrap');
+    const pkgPath = path.join(niwrapSrc, pkgName);
+
+    if (!fs.existsSync(pkgPath)) {
+      return res.status(404).json({ error: 'Package not found' });
+    }
+
+    // Get version info
+    const pkgJsonPath = path.join(pkgPath, 'package.json');
+    let pkgMeta = {};
+    if (fs.existsSync(pkgJsonPath)) {
+      pkgMeta = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    }
+
+    const useVersion = version || pkgMeta.default || pkgMeta.versions?.[0];
+    const versionPath = path.join(pkgPath, useVersion);
+
+    if (!fs.existsSync(versionPath)) {
+      return res.status(404).json({ error: 'Version not found' });
+    }
+
+    // Read version.json for container info
+    const versionJsonPath = path.join(versionPath, 'version.json');
+    let versionMeta = {};
+    if (fs.existsSync(versionJsonPath)) {
+      versionMeta = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+    }
+
+    // Get all tools
+    const tools = fs.readdirSync(versionPath)
+      .filter(name => {
+        const toolPath = path.join(versionPath, name);
+        return fs.statSync(toolPath).isDirectory() &&
+          fs.existsSync(path.join(toolPath, 'boutiques.json'));
+      })
+      .map(toolName => {
+        const boutiquesPath = path.join(versionPath, toolName, 'boutiques.json');
+        const descriptor = JSON.parse(fs.readFileSync(boutiquesPath, 'utf8'));
+
+        return {
+          id: `niwrap:${pkgName}:${useVersion}:${toolName}`,
+          name: descriptor.name || toolName,
+          title: descriptor.name || toolName,
+          package: pkgName,
+          version: useVersion,
+          description: descriptor.description || '',
+          author: descriptor.author || pkgMeta.docs?.authors?.join(', ') || 'Unknown',
+          container: versionMeta.container || null,
+          url: descriptor.url || pkgMeta.docs?.urls?.[0] || null,
+          descriptorPath: boutiquesPath,
+          source: 'niwrap'
+        };
+      });
+
+    res.json({
+      package: pkgName,
+      version: useVersion,
+      container: versionMeta.container,
+      tools
+    });
+  } catch (error) {
+    console.error('Error loading package tools:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Get NiWrap tool descriptor
+app.get('/api/niwrap/tools/:id/descriptor', (req, res) => {
+  try {
+    const id = req.params.id;
+    const parts = id.split(':');
+
+    if (parts.length !== 4 || parts[0] !== 'niwrap') {
+      return res.status(400).json({ error: 'Invalid NiWrap tool ID' });
+    }
+
+    const [, pkgName, version, toolName] = parts;
+    const boutiquesPath = path.join(
+      NIWRAP_PATH, 'src', 'niwrap', pkgName, version, toolName, 'boutiques.json'
+    );
+
+    if (!fs.existsSync(boutiquesPath)) {
+      return res.status(404).json({ error: 'Descriptor not found' });
+    }
+
+    const descriptor = JSON.parse(fs.readFileSync(boutiquesPath, 'utf8'));
+
+    // Add container info from version.json if not present
+    if (!descriptor['container-image']) {
+      const versionJsonPath = path.join(
+        NIWRAP_PATH, 'src', 'niwrap', pkgName, version, 'version.json'
+      );
+      if (fs.existsSync(versionJsonPath)) {
+        const versionMeta = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+        if (versionMeta.container) {
+          descriptor['container-image'] = {
+            type: 'docker',
+            image: versionMeta.container
+          };
+        }
+      }
+    }
+
+    res.json(descriptor);
+  } catch (error) {
+    console.error('Error loading NiWrap descriptor:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Refresh NiWrap cache
+app.post('/api/niwrap/refresh', (req, res) => {
+  try {
+    const tools = loadNiwrapTools();
+    const cacheFile = path.join(CACHE_DIR, 'niwrap-tools.json');
+    saveJSON(cacheFile, tools);
+    res.json({ success: true, count: tools.length });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ========== Favorites ==========
 
 app.get('/api/favorites', (req, res) => {
@@ -517,7 +809,7 @@ app.get('/api/executions/:id', (req, res) => {
 const recentExecutionRequests = new Map();
 
 app.post('/api/execute', async (req, res) => {
-  const { toolId, invocation, containerMode, outputDir } = req.body;
+  const { toolId, toolName, invocation, containerMode, outputDir } = req.body;
 
   // Create a hash of the request to detect duplicates
   const requestHash = JSON.stringify({ toolId, invocation, containerMode, outputDir });
@@ -543,6 +835,7 @@ app.post('/api/execute', async (req, res) => {
   const execution = {
     id: executionId,
     toolId,
+    toolName: toolName || 'Unknown Tool',
     invocation,
     containerMode,
     outputDir,
@@ -556,20 +849,87 @@ app.post('/api/execute', async (req, res) => {
 
   activeExecutions.set(executionId, execution);
 
-  // Save invocation file
+  // Invocation path (will be saved after potential modifications)
   const invocationPath = path.join(CACHE_DIR, `invocation-${executionId}.json`);
+
+  // Get descriptor path - handle both Zenodo and NiWrap tools
+  let descriptorPath;
+  let descriptor;
+
+  if (toolId.startsWith('niwrap:')) {
+    // NiWrap tool - parse the ID
+    const parts = toolId.split(':');
+    if (parts.length !== 4) {
+      return res.status(400).json({ error: 'Invalid NiWrap tool ID' });
+    }
+    const [, pkgName, version, toolName] = parts;
+    descriptorPath = path.join(
+      NIWRAP_PATH, 'src', 'niwrap', pkgName, version, toolName, 'boutiques.json'
+    );
+
+    if (!fs.existsSync(descriptorPath)) {
+      return res.status(404).json({ error: 'NiWrap descriptor not found' });
+    }
+
+    descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
+
+    // Add tool-version if not present (required by Boutiques schema)
+    if (!descriptor['tool-version']) {
+      descriptor['tool-version'] = version;
+    }
+
+    // Add default false for Flag inputs not in invocation (Styx doesn't mark flags as optional)
+    if (descriptor.inputs) {
+      for (const input of descriptor.inputs) {
+        if (input.type === 'Flag' && !(input.id in invocation)) {
+          invocation[input.id] = false;
+        }
+      }
+    }
+
+    // Add container info from version.json if not present
+    if (!descriptor['container-image']) {
+      const versionJsonPath = path.join(
+        NIWRAP_PATH, 'src', 'niwrap', pkgName, version, 'version.json'
+      );
+      if (fs.existsSync(versionJsonPath)) {
+        const versionMeta = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+        if (versionMeta.container) {
+          descriptor['container-image'] = {
+            type: 'docker',
+            image: versionMeta.container
+          };
+        }
+      }
+    }
+
+    // Save descriptor to cache for execution
+    const niwrapDescriptorPath = path.join(CACHE_DIR, 'descriptors', `${toolId.replace(/:/g, '_')}.json`);
+    const descriptorsDir = path.join(CACHE_DIR, 'descriptors');
+    if (!fs.existsSync(descriptorsDir)) {
+      fs.mkdirSync(descriptorsDir, { recursive: true });
+    }
+    saveJSON(niwrapDescriptorPath, descriptor);
+    descriptorPath = niwrapDescriptorPath;
+  } else {
+    // Zenodo tool
+    descriptorPath = path.join(CACHE_DIR, 'descriptors', `${toolId}.json`);
+
+    // Ensure descriptor exists
+    if (!fs.existsSync(descriptorPath)) {
+      await fetchToolDescriptor(toolId);
+    }
+
+    descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
+  }
+  execution.outputFiles = descriptor['output-files'] || [];
+
+  // Save invocation file (after any modifications like Flag defaults)
   fs.writeFileSync(invocationPath, JSON.stringify(invocation, null, 2));
 
-  // Get descriptor path
-  const descriptorPath = path.join(CACHE_DIR, 'descriptors', `${toolId}.json`);
-
-  // Ensure descriptor exists
-  if (!fs.existsSync(descriptorPath)) {
-    await fetchToolDescriptor(toolId);
-  }
-
   // Build bosh command
-  const args = ['exec', 'launch', descriptorPath, invocationPath, '--verbose'];
+  // Use --stream for real-time output instead of buffered output at the end
+  const args = ['exec', 'launch', descriptorPath, invocationPath, '--stream'];
 
   if (containerMode === 'docker') {
     args.push('--force-docker');
@@ -581,9 +941,13 @@ app.post('/api/execute', async (req, res) => {
 
   console.log('Executing:', 'bosh', args.join(' '));
 
-  // Spawn bosh process
-  const proc = spawn('bosh', args, {
-    cwd: outputDir || process.cwd()
+  // Spawn bosh process with shell to inherit environment (e.g., conda)
+  // Use stdbuf for line-buffered output and PYTHONUNBUFFERED for Python processes
+  // Use bash -l (login shell) to ensure conda/pyenv/etc environments are loaded
+  const boshCommand = `stdbuf -oL -eL bosh ${args.join(' ')}`;
+  const proc = spawn('bash', ['-l', '-c', boshCommand], {
+    cwd: outputDir || process.cwd(),
+    env: { ...process.env, PYTHONUNBUFFERED: '1' }
   });
 
   execution.process = proc;
@@ -624,7 +988,12 @@ app.post('/api/execute', async (req, res) => {
 
   proc.on('error', (error) => {
     execution.status = 'error';
-    execution.stderr += `\nProcess error: ${error.message}`;
+    let errorMessage = error.message;
+    if (error.code === 'ENOENT') {
+      errorMessage = `bosh: command not found\n\nThe 'bosh' command (Boutiques shell) is not installed or not in PATH.\nInstall it with: pip install boutiques`;
+    }
+    execution.stderr += `\n${errorMessage}`;
+    broadcastToExecution(executionId, { type: 'stderr', data: `\n${errorMessage}` });
     execution.endTime = new Date().toISOString();
 
     const history = loadJSON(HISTORY_FILE, []);
@@ -643,6 +1012,102 @@ app.post('/api/execute', async (req, res) => {
   res.json({ executionId, status: 'started' });
 });
 
+// Get resolved output files for an execution
+app.get('/api/executions/:id/outputs', async (req, res) => {
+  // Check active executions first
+  let execution = activeExecutions.get(req.params.id);
+
+  if (!execution) {
+    // Check history
+    const history = loadJSON(HISTORY_FILE, []);
+    execution = history.find(e => e.id === req.params.id);
+  }
+
+  if (!execution) {
+    return res.status(404).json({ error: 'Execution not found' });
+  }
+
+  if (!execution.outputFiles || execution.outputFiles.length === 0) {
+    return res.json({ outputs: [] });
+  }
+
+  const resolvedOutputs = [];
+
+  for (const outputDef of execution.outputFiles) {
+    let pathTemplate = outputDef['path-template'];
+    if (!pathTemplate) continue;
+
+    // Substitute input values in the path template
+    // Look for [KEY] patterns and replace with invocation values
+    // Try multiple key formats: exact, uppercase, with underscores
+    for (const [key, value] of Object.entries(execution.invocation || {})) {
+      if (value === undefined || value === null) continue;
+
+      // Try exact key
+      const exactPlaceholder = `[${key}]`;
+      if (pathTemplate.includes(exactPlaceholder)) {
+        pathTemplate = pathTemplate.split(exactPlaceholder).join(String(value));
+      }
+
+      // Try uppercase version
+      const upperPlaceholder = `[${key.toUpperCase()}]`;
+      if (pathTemplate.includes(upperPlaceholder)) {
+        pathTemplate = pathTemplate.split(upperPlaceholder).join(String(value));
+      }
+
+      // Try uppercase with underscores (e.g., outputDir -> OUTPUT_DIR)
+      const snakePlaceholder = `[${key.replace(/([A-Z])/g, '_$1').toUpperCase().replace(/^_/, '')}]`;
+      if (pathTemplate.includes(snakePlaceholder)) {
+        pathTemplate = pathTemplate.split(snakePlaceholder).join(String(value));
+      }
+    }
+
+    // Also handle [OUTPUT_DIR] with the execution's outputDir setting (or cwd if empty)
+    const outputDirValue = execution.outputDir || process.cwd();
+    if (pathTemplate.includes('[OUTPUT_DIR]')) {
+      pathTemplate = pathTemplate.split('[OUTPUT_DIR]').join(outputDirValue);
+    }
+
+    // Resolve relative to output directory or cwd
+    const basePath = outputDirValue;
+    const fullPattern = path.isAbsolute(pathTemplate) ? pathTemplate : path.join(basePath, pathTemplate);
+
+    try {
+      // Use glob.sync to find matching files
+      const matches = glob.sync(fullPattern);
+
+      resolvedOutputs.push({
+        id: outputDef.id,
+        name: outputDef.name,
+        description: outputDef.description,
+        pathTemplate: outputDef['path-template'],
+        resolvedPattern: fullPattern,
+        optional: outputDef.optional || false,
+        files: matches.map(f => ({
+          path: f,
+          name: path.basename(f),
+          isDirectory: fs.existsSync(f) && fs.statSync(f).isDirectory(),
+          size: fs.existsSync(f) && !fs.statSync(f).isDirectory() ? fs.statSync(f).size : null
+        }))
+      });
+    } catch (err) {
+      console.error(`Error globbing ${fullPattern}:`, err);
+      resolvedOutputs.push({
+        id: outputDef.id,
+        name: outputDef.name,
+        description: outputDef.description,
+        pathTemplate: outputDef['path-template'],
+        resolvedPattern: fullPattern,
+        optional: outputDef.optional || false,
+        files: [],
+        error: err.message
+      });
+    }
+  }
+
+  res.json({ outputs: resolvedOutputs });
+});
+
 // Cancel execution
 app.post('/api/executions/:id/cancel', (req, res) => {
   const execution = activeExecutions.get(req.params.id);
@@ -655,6 +1120,21 @@ app.post('/api/executions/:id/cancel', (req, res) => {
     execution.process.kill('SIGTERM');
     execution.status = 'cancelled';
   }
+
+  res.json({ success: true });
+});
+
+// Delete execution from history (does not delete output files)
+app.delete('/api/executions/:id', (req, res) => {
+  const history = loadJSON(HISTORY_FILE, []);
+  const index = history.findIndex(e => e.id === req.params.id);
+
+  if (index === -1) {
+    return res.status(404).json({ error: 'Execution not found in history' });
+  }
+
+  history.splice(index, 1);
+  saveJSON(HISTORY_FILE, history);
 
   res.json({ success: true });
 });

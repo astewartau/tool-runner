@@ -25,8 +25,18 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import StarIcon from '@mui/icons-material/Star';
 import StarBorderIcon from '@mui/icons-material/StarBorder';
 import DownloadIcon from '@mui/icons-material/Download';
+import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 
 import { fetchTools, refreshTools, fetchFavorites, addFavorite, removeFavorite } from '../api';
+
+// Helper to open URLs in system browser (Electron) or new tab (web)
+const openExternalUrl = (url) => {
+  if (window.electronAPI?.openExternal) {
+    window.electronAPI.openExternal(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+};
 
 function ToolsPage() {
   const navigate = useNavigate();
@@ -177,6 +187,9 @@ function ToolsPage() {
                     />
                   )}
                   <Chip size="small" label={`v${tool.version}`} variant="outlined" />
+                  {tool.publicationDate && (
+                    <Chip size="small" label={new Date(tool.publicationDate).toLocaleDateString()} variant="outlined" />
+                  )}
                 </Box>
 
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
@@ -188,6 +201,13 @@ function ToolsPage() {
               <CardActions>
                 <Button size="small" onClick={() => navigate(`/tool/${tool.id}`)}>
                   View Details
+                </Button>
+                <Button
+                  size="small"
+                  startIcon={<OpenInNewIcon />}
+                  onClick={() => openExternalUrl(`https://zenodo.org/records/${tool.id}`)}
+                >
+                  Zenodo
                 </Button>
               </CardActions>
             </Card>

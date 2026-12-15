@@ -13,8 +13,7 @@ import {
   IconButton,
   CircularProgress,
   Alert,
-  Tooltip,
-  Link
+  Tooltip
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -22,6 +21,15 @@ import StarIcon from '@mui/icons-material/Star';
 import GitHubIcon from '@mui/icons-material/GitHub';
 
 import { fetchBIDSApps, refreshBIDSApps } from '../api';
+
+// Helper to open URLs in system browser (Electron) or new tab (web)
+const openExternalUrl = (url) => {
+  if (window.electronAPI?.openExternal) {
+    window.electronAPI.openExternal(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+};
 
 function BIDSAppsPage() {
   const queryClient = useQueryClient();
@@ -145,10 +153,7 @@ function BIDSAppsPage() {
                 <Button
                   size="small"
                   startIcon={<GitHubIcon />}
-                  component={Link}
-                  href={app.htmlUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  onClick={() => openExternalUrl(app.htmlUrl)}
                 >
                   View on GitHub
                 </Button>

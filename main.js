@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 
 let mainWindow;
@@ -66,4 +66,9 @@ ipcMain.handle('select-files', async (event, options) => {
     filters: options?.filters || []
   });
   return result.filePaths || [];
+});
+
+// Open URL in system default browser
+ipcMain.handle('open-external', async (event, url) => {
+  await shell.openExternal(url);
 });

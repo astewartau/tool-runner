@@ -1,5 +1,5 @@
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   Box,
@@ -18,15 +18,18 @@ import {
   Tooltip
 } from '@mui/material';
 import VisibilityIcon from '@mui/icons-material/Visibility';
+import DeleteIcon from '@mui/icons-material/Delete';
+import ReplayIcon from '@mui/icons-material/Replay';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ErrorIcon from '@mui/icons-material/Error';
 import CancelIcon from '@mui/icons-material/Cancel';
 import PlayCircleIcon from '@mui/icons-material/PlayCircle';
 
-import { fetchExecutions, fetchActiveExecutions } from '../api';
+import { fetchExecutions, fetchActiveExecutions, deleteExecution } from '../api';
 
 function HistoryPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const { data: executions = [], isLoading, error } = useQuery({
     queryKey: ['executions'],
@@ -38,6 +41,40 @@ function HistoryPage() {
     queryFn: fetchActiveExecutions,
     refetchInterval: 2000
   });
+
+  const deleteMutation = useMutation({
+    mutationFn: deleteExecution,
+    onSuccess: () => {
+      queryClient.invalidateQueries(['executions']);
+    }
+  });
+
+  const handleDelete = (id, event) => {
+    event.stopPropagation();
+    if (window.confirm('Delete this execution from history? (Output files will not be deleted)')) {
+      deleteMutation.mutate(id);
+    }
+  };
+
+  const handleRerun = (execution, event) => {
+    event.stopPropagation();
+    // Determine the correct route based on tool type
+    const isNiwrap = execution.toolId.startsWith('niwrap:');
+    const route = isNiwrap
+      ? `/niwrap/${encodeURIComponent(execution.toolId)}`
+      : `/tool/${execution.toolId}`;
+
+    // Navigate to tool page with execution settings as state
+    navigate(route, {
+      state: {
+        rerunFrom: {
+          invocation: execution.invocation,
+          containerMode: execution.containerMode,
+          outputDir: execution.outputDir
+        }
+      }
+    });
+  };
 
   const getStatusChip = (status) => {
     const props = {
@@ -88,7 +125,7 @@ function HistoryPage() {
     );
   }
 
-  const renderExecutionTable = (items, title) => (
+  const renderExecutionTable = (items, title, isActive = false) => (
     <TableContainer component={Paper} sx={{ mb: 3 }}>
       {title && (
         <Box sx={{ p: 2, backgroundColor: 'background.default' }}>
@@ -98,8 +135,7 @@ function HistoryPage() {
       <Table>
         <TableHead>
           <TableRow>
-            <TableCell>ID</TableCell>
-            <TableCell>Tool ID</TableCell>
+            <TableCell>Tool</TableCell>
             <TableCell>Status</TableCell>
             <TableCell>Started</TableCell>
             <TableCell>Duration</TableCell>
@@ -109,16 +145,28 @@ function HistoryPage() {
         </TableHead>
         <TableBody>
           {items.map((execution) => (
-            <TableRow key={execution.id} hover>
+            <TableRow
+              key={execution.id}
+              hover
+              sx={{ cursor: 'pointer' }}
+              onClick={() => navigate(`/execution/${execution.id}`)}
+            >
               <TableCell>
-                <Typography variant="body2" sx={{ fontFamily: 'monospace' }}>
-                  {execution.id.substring(0, 8)}...
+                <Typography variant="body2" fontWeight="medium">
+                  {execution.toolName || 'Unknown Tool'}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                  ID: {execution.toolId}
                 </Typography>
               </TableCell>
-              <TableCell>{execution.toolId}</TableCell>
               <TableCell>{getStatusChip(execution.status)}</TableCell>
               <TableCell>
-                {new Date(execution.startTime).toLocaleString()}
+                <Typography variant="body2">
+                  {new Date(execution.startTime).toLocaleDateString()}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {new Date(execution.startTime).toLocaleTimeString()}
+                </Typography>
               </TableCell>
               <TableCell>
                 {formatDuration(execution.startTime, execution.endTime)}
@@ -139,11 +187,33 @@ function HistoryPage() {
                 <Tooltip title="View Details">
                   <IconButton
                     size="small"
-                    onClick={() => navigate(`/execution/${execution.id}`)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/execution/${execution.id}`);
+                    }}
                   >
                     <VisibilityIcon />
                   </IconButton>
                 </Tooltip>
+                <Tooltip title="Re-run with same settings">
+                  <IconButton
+                    size="small"
+                    onClick={(e) => handleRerun(execution, e)}
+                  >
+                    <ReplayIcon />
+                  </IconButton>
+                </Tooltip>
+                {!isActive && (
+                  <Tooltip title="Delete from history">
+                    <IconButton
+                      size="small"
+                      onClick={(e) => handleDelete(execution.id, e)}
+                      color="error"
+                    >
+                      <DeleteIcon />
+                    </IconButton>
+                  </Tooltip>
+                )}
               </TableCell>
             </TableRow>
           ))}
@@ -168,8 +238,8 @@ function HistoryPage() {
         </Paper>
       ) : (
         <>
-          {activeExecutions.length > 0 && renderExecutionTable(activeExecutions, 'Currently Running')}
-          {executions.length > 0 && renderExecutionTable(executions, activeExecutions.length > 0 ? 'Completed' : null)}
+          {activeExecutions.length > 0 && renderExecutionTable(activeExecutions, 'Currently Running', true)}
+          {executions.length > 0 && renderExecutionTable(executions, activeExecutions.length > 0 ? 'Completed' : null, false)}
         </>
       )}
     </Box>

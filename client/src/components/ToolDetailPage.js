@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Box,
@@ -27,8 +27,18 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import StarIcon from '@mui/icons-material/Star';
 import StarBorderIcon from '@mui/icons-material/StarBorder';
+import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 
 import { fetchTools, fetchToolDescriptor, fetchFavorites, addFavorite, removeFavorite, executeToolAPI } from '../api';
+
+// Helper to open URLs in system browser (Electron) or new tab (web)
+const openExternalUrl = (url) => {
+  if (window.electronAPI?.openExternal) {
+    window.electronAPI.openExternal(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+};
 
 function ParameterInput({ param, value, onChange }) {
   const handleFileSelect = async () => {
@@ -163,11 +173,15 @@ function ParameterInput({ param, value, onChange }) {
 function ToolDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
 
+  // Check if we're re-running from a previous execution
+  const rerunFrom = location.state?.rerunFrom;
+
   const [invocation, setInvocation] = useState({});
-  const [containerMode, setContainerMode] = useState('docker');
-  const [outputDir, setOutputDir] = useState('');
+  const [containerMode, setContainerMode] = useState(rerunFrom?.containerMode || 'docker');
+  const [outputDir, setOutputDir] = useState(rerunFrom?.outputDir || '');
 
   const { data: tools = [] } = useQuery({
     queryKey: ['tools'],
@@ -200,24 +214,30 @@ function ToolDetailPage() {
   });
 
   const executeMutation = useMutation({
-    mutationFn: () => executeToolAPI(id, invocation, containerMode, outputDir),
+    mutationFn: () => executeToolAPI(id, descriptor?.name || tool?.title, invocation, containerMode, outputDir),
     onSuccess: (data) => {
       navigate(`/execution/${data.executionId}`);
     }
   });
 
-  // Initialize default values from descriptor
+  // Initialize default values from descriptor or from rerun state
   useEffect(() => {
     if (descriptor?.inputs) {
-      const defaults = {};
-      descriptor.inputs.forEach(input => {
-        if (input['default-value'] !== undefined) {
-          defaults[input.id] = input['default-value'];
-        }
-      });
-      setInvocation(defaults);
+      // If re-running, use previous invocation values
+      if (rerunFrom?.invocation) {
+        setInvocation(rerunFrom.invocation);
+      } else {
+        // Otherwise use defaults from descriptor
+        const defaults = {};
+        descriptor.inputs.forEach(input => {
+          if (input['default-value'] !== undefined) {
+            defaults[input.id] = input['default-value'];
+          }
+        });
+        setInvocation(defaults);
+      }
     }
-  }, [descriptor]);
+  }, [descriptor, rerunFrom]);
 
   const handleParamChange = (paramId, value) => {
     setInvocation(prev => ({
@@ -291,11 +311,18 @@ function ToolDetailPage() {
           {descriptor?.['tool-version'] && (
             <Chip label={`v${descriptor['tool-version']}`} size="small" />
           )}
-          {descriptor?.['container-image'] && (
+          {descriptor?.['container-image']?.type && (
             <Chip
-              label={descriptor['container-image'].type || 'container'}
+              label={descriptor['container-image'].type}
               color="primary"
               size="small"
+            />
+          )}
+          {tool?.publicationDate && (
+            <Chip
+              label={`Published: ${new Date(tool.publicationDate).toLocaleDateString()}`}
+              size="small"
+              variant="outlined"
             />
           )}
           {tool?.doi && (
@@ -303,18 +330,66 @@ function ToolDetailPage() {
               label="DOI"
               size="small"
               variant="outlined"
-              component="a"
-              href={`https://doi.org/${tool.doi}`}
-              target="_blank"
+              onClick={() => openExternalUrl(`https://doi.org/${tool.doi}`)}
               clickable
             />
           )}
         </Box>
 
-        {descriptor?.author && (
-          <Typography variant="body2" color="text.secondary">
-            Author: {descriptor.author}
-          </Typography>
+        {descriptor?.['container-image']?.image && (
+          <Box sx={{ mb: 2 }}>
+            <Typography variant="body2" color="text.secondary" component="span">
+              Container:{' '}
+            </Typography>
+            <Typography
+              variant="body2"
+              component="code"
+              sx={{
+                fontFamily: 'monospace',
+                backgroundColor: 'action.hover',
+                px: 1,
+                py: 0.5,
+                borderRadius: 1
+              }}
+            >
+              {descriptor['container-image'].index || ''}{descriptor['container-image'].image}
+            </Typography>
+          </Box>
+        )}
+
+        <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap', mb: 2 }}>
+          {descriptor?.author && (
+            <Typography variant="body2" color="text.secondary">
+              Author: {descriptor.author}
+            </Typography>
+          )}
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<OpenInNewIcon />}
+            onClick={() => openExternalUrl(`https://zenodo.org/records/${id}`)}
+          >
+            View on Zenodo
+          </Button>
+        </Box>
+
+        {tool?.keywords && tool.keywords.length > 0 && (
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              Keywords:
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
+              {tool.keywords.map((keyword, idx) => (
+                <Chip
+                  key={idx}
+                  label={keyword}
+                  size="small"
+                  variant="outlined"
+                  sx={{ fontSize: '0.75rem' }}
+                />
+              ))}
+            </Box>
+          </Box>
         )}
       </Paper>
 

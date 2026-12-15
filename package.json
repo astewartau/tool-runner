@@ -4,6 +4,7 @@
   "description": "Desktop application for discovering, configuring, and executing containerized neuroimaging tools",
   "main": "main.js",
   "scripts": {
+    "prestart": "fuser -k 3000/tcp 3001/tcp 2>/dev/null || true",
     "start": "concurrently \"npm run server\" \"npm run client\" \"wait-on http://localhost:3000 && electron .\"",
     "server": "node server/index.js",
     "client": "cd client && npm start",

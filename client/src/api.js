@@ -65,6 +65,38 @@ export async function refreshBIDSApps() {
   return res.json();
 }
 
+// NiWrap API functions
+export async function fetchNiwrapPackages() {
+  const res = await fetch(`${API_BASE}/niwrap/packages`);
+  if (!res.ok) throw new Error('Failed to fetch NiWrap packages');
+  return res.json();
+}
+
+export async function fetchNiwrapTools() {
+  const res = await fetch(`${API_BASE}/niwrap/tools`);
+  if (!res.ok) throw new Error('Failed to fetch NiWrap tools');
+  return res.json();
+}
+
+export async function fetchNiwrapPackageTools(packageName, version) {
+  const params = version ? `?version=${encodeURIComponent(version)}` : '';
+  const res = await fetch(`${API_BASE}/niwrap/packages/${packageName}/tools${params}`);
+  if (!res.ok) throw new Error('Failed to fetch package tools');
+  return res.json();
+}
+
+export async function fetchNiwrapDescriptor(id) {
+  const res = await fetch(`${API_BASE}/niwrap/tools/${encodeURIComponent(id)}/descriptor`);
+  if (!res.ok) throw new Error('Failed to fetch NiWrap descriptor');
+  return res.json();
+}
+
+export async function refreshNiwrap() {
+  const res = await fetch(`${API_BASE}/niwrap/refresh`, { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to refresh NiWrap');
+  return res.json();
+}
+
 export async function fetchFavorites() {
   const res = await fetch(`${API_BASE}/favorites`);
   if (!res.ok) throw new Error('Failed to fetch favorites');
@@ -140,11 +172,11 @@ export async function fetchExecution(id) {
   return res.json();
 }
 
-export async function executeToolAPI(toolId, invocation, containerMode, outputDir) {
+export async function executeToolAPI(toolId, toolName, invocation, containerMode, outputDir) {
   const res = await fetch(`${API_BASE}/execute`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ toolId, invocation, containerMode, outputDir })
+    body: JSON.stringify({ toolId, toolName, invocation, containerMode, outputDir })
   });
   if (!res.ok) throw new Error('Failed to start execution');
   return res.json();
@@ -153,6 +185,18 @@ export async function executeToolAPI(toolId, invocation, containerMode, outputDi
 export async function cancelExecution(id) {
   const res = await fetch(`${API_BASE}/executions/${id}/cancel`, { method: 'POST' });
   if (!res.ok) throw new Error('Failed to cancel execution');
+  return res.json();
+}
+
+export async function deleteExecution(id) {
+  const res = await fetch(`${API_BASE}/executions/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Failed to delete execution');
+  return res.json();
+}
+
+export async function fetchExecutionOutputs(id) {
+  const res = await fetch(`${API_BASE}/executions/${id}/outputs`);
+  if (!res.ok) throw new Error('Failed to fetch execution outputs');
   return res.json();
 }
 
